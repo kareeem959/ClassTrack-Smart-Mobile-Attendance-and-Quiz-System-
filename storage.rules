@@ -1,0 +1,14 @@
+rules_version = '2';
+
+// ClassTrack does not upload files: no requirement needs Firebase
+// Storage (attendance, quiz and QR data are Firestore documents), so
+// Storage is deny-all. This is the least-privilege choice (P8/NFR2):
+// an unused service cannot leak data. If file upload is added later,
+// replace this with per-user, per-class rules before enabling it.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

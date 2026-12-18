@@ -1,0 +1,229 @@
+rules_version = '2';
+
+// ClassTrack Firestore Security Rules (FR7 / P8).
+//
+// The final attendance check is repeated here on the backend, not only
+// in the app: a record is created only when the session is still
+// active, the student is enrolled, the document id is the deterministic
+// sessionId_studentId (one record per student), and the student writes
+// only their own record. Publish with:
+//   firebase deploy --only firestore:rules
+// or paste into Firebase Console > Firestore > Rules > Publish.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function uid() {
+      return request.auth.uid;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(uid())).data;
+    }
+
+    function isTeacher() {
+      return signedIn() && userDoc().role == 'teacher';
+    }
+
+    function isStudent() {
+      return signedIn() && userDoc().role == 'student';
+    }
+
+    // ---- Users (FR1): own profile only -------------------------------
+    match /users/{userId} {
+      allow get: if signedIn() && uid() == userId;
+      allow list: if false;
+      allow create: if signedIn()
+        && uid() == userId
+        && request.resource.data.uid == userId
+        && request.resource.data.role in ['teacher', 'student']
+        && request.resource.data.keys().hasOnly(
+             ['uid', 'name', 'email', 'role', 'photoBase64',
+              'studentCode', 'academicYear', 'department'])
+        // Optional small profile photo (base64, size-capped; Firebase
+        // Storage is not enabled on this project).
+        && (!('photoBase64' in request.resource.data)
+            || request.resource.data.photoBase64 == null
+            || (request.resource.data.photoBase64 is string
+                && request.resource.data.photoBase64.size() <= 260000));
+      // Only the profile photo may change after sign-up; the role
+      // and identity fields can never change.
+      allow update: if signedIn()
+        && uid() == userId
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.uid == userId
+        && request.resource.data.diff(resource.data)
+             .affectedKeys().hasOnly(['photoBase64'])
+        && request.resource.data.photoBase64 is string
+        && request.resource.data.photoBase64.size() <= 260000;
+      allow delete: if false;
+    }
+
+    // ---- Classes (FR2) ------------------------------------------------
+    match /classes/{classId} {
+      // Signed-in users can read classes so a student can find a class
+      // by join code and read classes they joined.
+      allow get, list: if signedIn();
+      allow create: if isTeacher()
+        && request.resource.data.teacherId == uid()
+        && request.resource.data.joinCode is string
+        && request.resource.data.joinCode.size() == 6
+        && request.resource.data.keys().hasOnly(
+             ['id', 'name', 'description', 'teacherId', 'teacherName',
+              'joinCode', 'createdAt']);
+      allow update: if isTeacher()
+        && resource.data.teacherId == uid()
+        && request.resource.data.teacherId == uid();
+      allow delete: if false;
+    }
+
+    // ---- Enrolments (FR2): student enrols only themselves ------------
+    match /enrollments/{enrollmentId} {
+      // The app checks "am I already enrolled?" with a get() on
+      // classId_studentId BEFORE the document exists. When it does not
+      // exist, `resource` is null, so touching resource.data errors and
+      // Firestore denies the read (permission-denied on join). Allow
+      // that existence check only for the student's own deterministic
+      // id; existing documents keep the strict checks below.
+      allow get: if signedIn() && (
+        (resource == null
+          && enrollmentId.split('_').size() == 2
+          && enrollmentId.split('_')[1] == uid())
+        || (resource != null && (
+          resource.data.studentId == uid()
+          || get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.teacherId == uid()
+        ))
+      );
+      // Students list only their own enrolments (query filters by
+      // studentId, which is what makes this provable to Firestore).
+      allow list: if signedIn() && resource.data.studentId == uid();
+      allow create: if isStudent()
+        && request.resource.data.studentId == uid()
+        && enrollmentId == request.resource.data.classId + '_' + uid()
+        && exists(/databases/$(database)/documents/classes/$(request.resource.data.classId))
+        && request.resource.data.keys().hasOnly(
+             ['classId', 'studentId', 'joinedAt']);
+      allow update, delete: if false;
+    }
+
+    // ---- Attendance sessions (FR3/FR5) --------------------------------
+    match /attendance_sessions/{sessionId} {
+      // Every enrolled student can see that a session is active.
+      allow get, list: if signedIn();
+      allow create: if isTeacher()
+        && request.resource.data.teacherId == uid()
+        && get(/databases/$(database)/documents/classes/$(request.resource.data.classId)).data.teacherId == uid()
+        && request.resource.data.mode in ['punch_in', 'quiz']
+        && request.resource.data.status == 'active'
+        && request.resource.data.radius is number
+        && request.resource.data.radius >= 10
+        && request.resource.data.radius <= 200
+        // Teacher-chosen length, 1-10 minutes (default 2):
+        // expiry = start + durationMinutes * 60000 ms.
+        && request.resource.data.durationMinutes is int
+        && request.resource.data.durationMinutes >= 1
+        && request.resource.data.durationMinutes <= 10
+        && request.resource.data.expiryTime
+             == request.resource.data.startTime
+                + request.resource.data.durationMinutes * 60000
+        && request.resource.data.closedAt == null
+        // Mode 2 must carry exactly five questions; Mode 1 none (FR5).
+        && ((request.resource.data.mode == 'quiz'
+               && request.resource.data.quizQuestions.size() == 5)
+            || (request.resource.data.mode == 'punch_in'
+               && request.resource.data.quizQuestions.size() == 0))
+        && request.resource.data.keys().hasOnly(
+             ['id', 'classId', 'teacherId', 'mode', 'latitude',
+              'longitude', 'radius', 'startTime', 'expiryTime',
+              'durationMinutes', 'status', 'closedAt', 'quizQuestions']);
+      // Teacher may only close their own active session, stamping
+      // closedAt so student screens/indicators react immediately.
+      allow update: if isTeacher()
+        && resource.data.teacherId == uid()
+        && request.resource.data.teacherId == uid()
+        && resource.data.status == 'active'
+        && request.resource.data.status == 'closed'
+        && request.resource.data.closedAt is int
+        && request.resource.data.diff(resource.data)
+             .affectedKeys().hasOnly(['status', 'closedAt']);
+      allow delete: if false;
+    }
+
+    // ---- Attendance records (FR6/FR7) ---------------------------------
+    match /attendance_records/{recordId} {
+      function session() {
+        return get(/databases/$(database)/documents/attendance_sessions/$(request.resource.data.sessionId)).data;
+      }
+
+      // Same existence-check pattern as enrolments: punch-in first
+      // get()s sessionId_studentId, which does not exist yet.
+      allow get: if signedIn() && (
+        (resource == null
+          && recordId.split('_').size() == 2
+          && recordId.split('_')[1] == uid())
+        || (resource != null && (
+          resource.data.studentId == uid()
+          || resource.data.teacherId == uid()
+        ))
+      );
+      // Teacher dashboard query filters by sessionId + teacherId;
+      // a student listing own records filters by studentId.
+      allow list: if signedIn() && (
+        resource.data.studentId == uid()
+        || resource.data.teacherId == uid()
+      );
+
+      allow create: if isStudent()
+        // Student writes only their own record, once: the id is
+        // deterministic, so a second create for the same session is
+        // an update of an existing document, which is denied below.
+        && request.resource.data.studentId == uid()
+        && recordId == request.resource.data.sessionId + '_' + uid()
+        // Session must exist, belong to the stated class/teacher, and
+        // still be active at server time (not phone time).
+        && session().status == 'active'
+        && request.resource.data.classId == session().classId
+        && request.resource.data.teacherId == session().teacherId
+        && request.time.toMillis() >= session().startTime
+        && request.time.toMillis() < session().expiryTime
+        // Student must be enrolled in the session's class.
+        && exists(/databases/$(database)/documents/enrollments/$(session().classId + '_' + uid()))
+        // Record shape and values.
+        && request.resource.data.status in ['present', 'rejected']
+        && request.resource.data.distance is number
+        && request.resource.data.distance >= 0
+        && request.resource.data.latitude is number
+        && request.resource.data.longitude is number
+        // A present record must claim a distance inside the radius.
+        && (request.resource.data.status == 'rejected'
+            || request.resource.data.distance <= session().radius)
+        // Quiz score is null (Mode 1) or 0..5 (Mode 2), and the
+        // student's five chosen answers are stored with a Mode 2
+        // record so the teacher can review them.
+        && ((request.resource.data.quizScore == null
+               && request.resource.data.quizAnswers.size() == 0)
+            || (request.resource.data.quizScore is int
+                && request.resource.data.quizScore >= 0
+                && request.resource.data.quizScore <= 5
+                && request.resource.data.quizAnswers is list
+                && request.resource.data.quizAnswers.size() == 5))
+        && request.resource.data.keys().hasOnly(
+             ['sessionId', 'classId', 'teacherId', 'studentId',
+              'studentName', 'studentCode', 'timestamp', 'latitude',
+              'longitude', 'distance', 'status', 'quizScore',
+              'quizAnswers', 'isQuizSubmitted']);
+
+      // No edits after submission, by students or anyone else.
+      allow update, delete: if false;
+    }
+
+    // Everything else is denied.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
