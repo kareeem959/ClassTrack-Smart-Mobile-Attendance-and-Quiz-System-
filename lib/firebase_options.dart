@@ -43,37 +43,4 @@ class DefaultFirebaseOptions {
     }
   }
 
-  static const FirebaseOptions web = FirebaseOptions(
-    apiKey: 'AIzaSyCH5Q4Njpn5E5sRFdEP3VV9uJ0m6Kf1M3U',
-    appId: '1:393423937735:web:673c60ee34350a796cdee2',
-    messagingSenderId: '393423937735',
-    projectId: 'class-track-nctu',
-    authDomain: 'class-track-nctu.firebaseapp.com',
-    storageBucket: 'class-track-nctu.firebasestorage.app',
-  );
 
-  static const FirebaseOptions android = FirebaseOptions(
-    apiKey: 'AIzaSyAZcx4ZB_Ls-N1so8Hj1LZk6Qhhg4D1bZs',
-    appId: '1:437080923356:android:6fb144e8c9279c37766819',
-    messagingSenderId: '437080923356',
-    projectId: 'class-track-nctu-5ead8',
-    storageBucket: 'class-track-nctu-5ead8.firebasestorage.app',
-  );
-  static const FirebaseOptions ios = FirebaseOptions(
-    apiKey: 'AIzaSyBXJODq6VyNZcv17-a7FVDqEbXgj3H8fU8',
-    appId: '1:393423937735:ios:2585e0b190b7ad8d6cdee2',
-    messagingSenderId: '393423937735',
-    projectId: 'class-track-nctu',
-    storageBucket: 'class-track-nctu.firebasestorage.app',
-    iosBundleId: 'com.example.classTrack',
-  );
-
-  static const FirebaseOptions windows = FirebaseOptions(
-    apiKey: 'AIzaSyCH5Q4Njpn5E5sRFdEP3VV9uJ0m6Kf1M3U',
-    appId: '1:393423937735:web:71147bb2204d57676cdee2',
-    messagingSenderId: '393423937735',
-    projectId: 'class-track-nctu',
-    authDomain: 'class-track-nctu.firebaseapp.com',
-    storageBucket: 'class-track-nctu.firebasestorage.app',
-  );
-}
